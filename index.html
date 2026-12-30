@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Red Signal: field intelligence terminal</title>
 <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=Special+Elite&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://pyscript.net/releases/2026.7.3/core.css">
+<script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
 <style>
 :root { --field:#2f3626; --steel:#1d2219; --paper:#d9cba3; --ink:#241f16; --red:#a3241b; --brass:#c69c3f; }
 * { box-sizing: border-box; }
@@ -19,7 +21,7 @@ button { cursor:pointer; }
 button:hover, button[aria-pressed="true"] { background:var(--brass); color:var(--ink); }
 :focus-visible { outline:3px solid #fff; }
 .row { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; align-items:center; }
-#map { width:100%; aspect-ratio:2/1.1; background:var(--steel); border:4px ridge var(--brass); touch-action:none; }
+#map { width:100%; display:block; background:var(--steel); border:4px ridge var(--brass); }
 .country { fill:#6b7350; stroke:var(--steel); stroke-width:.5; vector-effect:non-scaling-stroke; cursor:crosshair; }
 .country:hover { fill:var(--brass); }
 .country.seen { fill:#8f4a32; }
@@ -34,361 +36,31 @@ article a { color:var(--ink); font-weight:bold; }
 .stamp { display:inline-block; color:var(--red); border:4px double var(--red); padding:2px 10px; transform:rotate(-6deg); animation:slam .35s ease-out; }
 @keyframes slam { from { transform:scale(2.5) rotate(-20deg); opacity:0; } }
 @media (prefers-reduced-motion:reduce) { .stamp { animation:none; } }
+.frame { overflow:auto; max-height:70vh; }
 </style>
 </head>
 <body>
-<header>
-  <h1>GLOBAL INFORMER</h1>
-  <div id="rank" aria-live="polite"></div>
-  <button id="sound" aria-pressed="false">Sound off</button>
-</header>
+<header><h1>RED SIGNAL</h1><div id="rank"></div><button id="sound">Sound off</button></header>
 <main>
   <section>
     <div class="row">
       <input id="search" list="names" placeholder="Type a country, press Enter" aria-label="Country">
       <datalist id="names"></datalist>
       <button id="mission">Give me a mission</button>
-      <span id="order" aria-live="polite"></span>
+      <button id="zoomin" aria-label="Zoom in">+</button><button id="zoomout" aria-label="Zoom out">−</button>
+      <span id="order">Loading Python… the first visit takes a while.</span>
     </div>
-    <svg id="map" viewBox="0 0 1000 550" role="img" aria-label="World map"></svg>
-    <p>Click a country to open its file. Scroll or pinch to zoom, drag to move.</p>
-    <details>
-      <summary>Extra news source (optional)</summary>
-      <p>Without a relay only GDELT is searched. A relay adds Google News, BBC, Al Jazeera and UN News.</p>
-      <input id="relay" type="url" placeholder="Relay address" aria-label="Relay address">
-      <p>To add The Guardian, enter your own free Guardian API key from open-platform.theguardian.com. It is saved only in this browser.</p>
-      <input id="key" type="password" placeholder="Guardian API key" aria-label="Guardian API key">
-    </details>
+    <div class="frame"><svg id="map" viewBox="0 0 1000 395" width="100%"></svg></div>
+    <details><summary>Guardian key (optional)</summary><input id="key" type="password" aria-label="Guardian API key"></details>
   </section>
   <section id="dossier">
     <h2 id="title">Awaiting orders</h2>
     <div class="row" id="filters"></div>
     <input id="watch" placeholder="Your watchwords, e.g. trade, India" aria-label="Watchwords">
-    <div id="status" aria-live="polite"><p>Select a target on the map.</p></div>
+    <div id="status"><p>Select a target on the map.</p></div>
     <div id="results"></div>
   </section>
 </main>
-
-<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
-<script>
-const TOPICS = {   
-  Military:  /\b(military|army|troops|missile|drone|war|defen[cs]e|navy|strike)/i,
-  Diplomacy: /\b(talks|summit|treaty|diploma|minister|president|sanction|UN)\b/i,
-  Economy:   /\b(econom|trade|tariff|inflation|market|bank|debt)/i,
-  Unrest:    /\b(protest|riot|coup|election|unrest|arrest)/i,
-  Energy:    /\b(oil|gas|nuclear|energy|pipeline|power)\b/i
-};
-const FIXES = {
-  "United States of America":"United States", "Dem. Rep. Congo":"Democratic Republic of the Congo",
-  "Central African Rep.":"Central African Republic", "Dominican Rep.":"Dominican Republic",
-  "Bosnia and Herz.":"Bosnia", "S. Sudan":"South Sudan", "Eq. Guinea":"Equatorial Guinea",
-  "Solomon Is.":"Solomon Islands", "W. Sahara":"Western Sahara", "eSwatini":"Eswatini",
-  "Macedonia":"North Macedonia"
-};
-const RANKS = [[0,"Recruit"],[3,"Scout"],[8,"Analyst"],[15,"Major"],[30,"Colonel"],[60,"Marshal"]];
-
-const $ = id => document.getElementById(id);
-function load(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-}
-function save(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
-}
-const sleep = ms => new Promise(done => setTimeout(done, ms));
-
-let seen = load("seen", []);                  
-let picked = load("picked", []);             
-let articles = [], current = "", target = "", lastCall = 0, audio = null;
-const cache = {};                             
-const names = [], paths = {};
-
-
-function beep(freq, length = 0.08) {
-  if (!audio) return;
-  const osc = audio.createOscillator(), vol = audio.createGain();
-  osc.type = "square"; osc.frequency.value = freq; vol.gain.value = 0.04;
-  osc.connect(vol).connect(audio.destination);
-  osc.start(); osc.stop(audio.currentTime + length);
-}
-$("sound").onclick = () => {
-  audio = audio ? null : new AudioContext();
-  $("sound").textContent = audio ? "Sound on" : "Sound off";
-  $("sound").setAttribute("aria-pressed", !!audio);
-  beep(660);
-};
-function showRank() {
-  const rank = RANKS.filter(r => seen.length >= r[0]).pop()[1];
-  const next = RANKS.find(r => r[0] > seen.length);
-  $("rank").textContent = `Rank: ${rank}. Files opened: ${seen.length}` +
-    (next ? `. ${next[0] - seen.length} more to ${next[1]}.` : ".");
-}
-const RELAY = "https://news-watcher.publicinfolmao.site/relay";
-let days = 7;  
-const relayAddress = () => $("relay").value.trim() || RELAY;
-async function getText(url) {
-  const reply = await fetch(url, { signal: AbortSignal.timeout(20000) });
-  if (!reply.ok) throw new Error("server replied " + reply.status);
-  return reply.text();
-}
-const getJSON = async url => JSON.parse(await getText(url));
-
-async function fromRss(url, outlet) {
-  const viaRelay = relayAddress() + "?url=" + encodeURIComponent(url);
-  const xml = new DOMParser().parseFromString(await getText(viaRelay), "text/xml");
-  return [...xml.querySelectorAll("item")].map(item => {
-    const read = tag => item.querySelector(tag)?.textContent.trim() ?? "";
-    const site = read("source") || read("Source") || outlet;
-    return { title: read("title").replace(" - " + site, ""), url: read("link"),
-             site, date: new Date(read("pubDate")), text: read("description") };
-  });
-}
-
-async function worldFeed(url, outlet, country) {
-  const name = new RegExp("\\b" + country.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
-  return (await fromRss(url, outlet)).filter(a => name.test(a.title + " " + a.text));
-}
-async function fromGdelt(country) {
-  const slot = Math.max(Date.now(), lastCall + 5500);   
-  lastCall = slot;
-  await sleep(slot - Date.now());
-  if (country !== current) return [];
-  const term = country.includes(" ") ? `"${country}"` : country;
-  const data = await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(term + " sourcelang:english")}&mode=artlist&format=json&maxrecords=60&timespan=${days}d`);
-  return (data.articles || []).map(a => ({ title: a.title, url: a.url, site: a.domain,
-    date: new Date(a.seendate.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z")) }));
-}
-async function fromGuardian(country, key) {
-  const data = await getJSON(`https://content.guardianapis.com/search?q=${encodeURIComponent('"' + country + '"')}&order-by=newest&page-size=40&api-key=${encodeURIComponent(key)}`);
-  return data.response.results.map(a => ({ title: a.webTitle, url: a.webUrl,
-    site: "The Guardian", date: new Date(a.webPublicationDate) }));
-}
-
-function sourcesFor(country) {
-  const q = encodeURIComponent(`"${country}" when:${days}d`), key = $("key").value.trim();
-  const feeds = {
-    "Google News": () => fromRss(`https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`, "Google News"),
-    "Bing News": () => fromRss(`https://www.bing.com/news/search?q=${encodeURIComponent(country)}&format=rss`, "Bing News"),
-    "BBC": () => worldFeed("https://feeds.bbci.co.uk/news/world/rss.xml", "BBC", country),
-    "Al Jazeera": () => worldFeed("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", country),
-    "UN News": () => worldFeed("https://news.un.org/feed/subscribe/en/news/all/rss.xml", "UN News")
-  };
-  const list = { "GDELT": () => fromGdelt(country), ...(relayAddress() ? feeds : {}) };
-  if (key) list["Guardian"] = () => fromGuardian(country, key);
-  return list;
-}
-async function openFile(country) {
-  current = country;
-  articles = [];
-  $("title").textContent = country;
-  $("results").replaceChildren();
-  $("status").textContent = "Intercepting transmissions…";
-  document.querySelectorAll(".country.active").forEach(p => p.classList.remove("active"));
-  paths[country]?.classList.add("active");
-  beep(440);
-  if (target) {
-    const hit = country === target;
-    $("order").textContent = hit ? "Mission accomplished!" : `Not ${target}. Try again.`;
-    if (hit) { target = ""; beep(880, 0.3); }
-  }
-
-  let entry = cache[country];
-  if (!entry || Date.now() - entry.time > 600000) {   
-    for (const span of [7, 30]) {                     
-      days = span;
-      const sources = sourcesFor(country);
-      const results = await Promise.allSettled(Object.values(sources).map(run => run()));
-      if (country !== current) return;               
-      const failed = Object.keys(sources).filter((n, i) => results[i].status === "rejected");
-      entry = { time: Date.now(), days: span, failed, total: results.length,
-                list: results.flatMap(r => r.value ?? []) };
-      if (entry.list.some(a => usable(a, span))) break;
-      if (span === 7) $("status").textContent = "Nothing found. Searching again, 30 days back…";
-    }
-    if (!entry.failed.length && entry.list.length) cache[country] = entry;
-  }
-  days = entry.days;
-  articles = entry.list;
-  const down = entry.failed.length ? ` Not reached: ${entry.failed.join(", ")}.` : "";
-  if (entry.failed.length === entry.total) {
-    $("status").textContent = "No source could be reached. Check your connection and try again.";
-    return;
-  }
-  if (!seen.includes(country)) { seen.push(country); save("seen", seen); showRank(); }
-  paths[country]?.classList.add("seen");
-  const stamp = document.createElement("p");
-  stamp.className = "stamp";
-  stamp.textContent = articles.some(a => usable(a, days)) ? "DECLASSIFIED" : "NO SIGNALS";
-  $("status").replaceChildren(stamp, ` Last ${days} days.${down}`);
-  beep(660, 0.15);
-  render();
-}
-
-
-const NOISE = /\b(opinion|editorial|horoscope|celebrity|football|cricket|soccer|tennis|recipe|box office|live score)\b/i;
-const STOP = new Set("the and for with from that this says said after over into amid new has have will are was its his her their about".split(" "));
-
-function keywords(title) {
-  const skip = current.toLowerCase();
-  return new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])
-    .filter(w => !STOP.has(w) && !skip.includes(w)));
-}
-
-function similar(a, b) {
-  const shared = [...a].filter(w => b.has(w)).length;
-  return shared >= 3 && shared / (a.size + b.size - shared) >= 0.35;
-}
-function usable(a, span) {
-  return /^https?:/.test(a.url) && a.date >= Date.now() - span * 86400000 && !NOISE.test(a.title);
-}
-function render() {
-  const clean = articles.filter(a => usable(a, days))
-    .sort((a, b) => b.date - a.date);
-  const events = [];
-  for (const a of clean) {
-    const keys = keywords(a.title);
-    const event = events.find(e => similar(e.keys, keys));
-    if (event) event.items.push(a); else events.push({ keys, items: [a] });
-  }
-  const words = $("watch").value.toLowerCase().split(",").map(w => w.trim()).filter(Boolean);
-  for (const e of events) {
-    const title = e.items[0].title;
-    const watched = words.filter(w => title.toLowerCase().includes(w));
-    const topics = Object.keys(TOPICS).filter(t => TOPICS[t].test(title));
-    e.tags = [...watched, ...topics];
-    e.outlets = new Set(e.items.map(a => a.site.toLowerCase())).size;
-    e.score = watched.length * 3 + topics.filter(t => picked.includes(t)).length * 2 + Math.min(e.outlets, 5);
-  }
-  events.sort((a, b) => b.score - a.score);
-
-  
-  const make = (tag, text = "", cls = "") => Object.assign(document.createElement(tag), { textContent: text, className: cls });
-  const summary = make("p", `${events.length} events from ${clean.length} reports. ${articles.length - clean.length} filtered out as old or noise.`);
-  $("results").replaceChildren(summary, ...events.slice(0, 40).map(e => {
-    const card = make("article"), info = make("div");
-    info.append(make("span", e.outlets > 1 ? `${e.outlets} outlets` : "Single source", "tag"),
-                ...e.tags.map(t => make("span", t, "tag")));
-    card.append(info);
-    const dots = make("button", "Connect the dots");
-    dots.onclick = () => connectDots(e, events, card);
-    const used = new Set();
-    for (const a of e.items) {
-      if (used.has(a.site) || used.size >= 4) continue;
-      used.add(a.site);
-      const link = make("a", a.title);
-      link.href = a.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-      const line = make("p");
-      line.append(link, ` (${a.site}, ${a.date.toISOString().slice(0, 10)})`);
-      card.append(line);
-    }
-    card.append(dots);
-    return card;
-  }));
-}
-
-function connectDots(start, events, card) {
-  const open = card.querySelector(".dots");
-  if (open) { open.remove(); return; }           
-
-  const wordsOf = new Map(events.map(e => [e, new Set(e.items.flatMap(a => [...keywords(a.title)]))]));
-  const count = new Map();                     
-  wordsOf.forEach(set => set.forEach(w => count.set(w, (count.get(w) || 0) + 1)));
-  const common = Math.max(3, events.length * 0.2);
-  const shared = (a, b) => [...wordsOf.get(a)].filter(w => wordsOf.get(b).has(w) && count.get(w) <= common);
-  const strength = words => words.reduce((sum, w) => sum + Math.log(events.length / count.get(w)), 0);
-  const best = (from, list) => list.map(e => ({ e, words: shared(from, e) }))
-    .filter(l => l.words.length >= 2)
-    .sort((a, b) => strength(b.words) - strength(a.words));
-
- 
-  const links = best(start, events.filter(e => e !== start)).slice(0, 5);
-  const found = new Set([start, ...links.map(l => l.e)]);
-  for (const first of [...links]) {
-    const next = best(first.e, events.filter(e => !found.has(e)))[0];
-    if (next) { found.add(next.e); links.push({ ...next, via: first.e.items[0].title }); }
-  }
-
-  const box = document.createElement("div");
-  box.className = "dots";
-  const add = (text, parent = box) => {
-    const p = document.createElement("p");
-    p.textContent = text; parent.append(p); return p;
-  };
-  if (!links.length) add("No links found among these results.");
-  else {
-    add("Timeline, oldest first. Shared wording shows a possible link, not proof of one.");
-    const when = e => Math.min(...e.items.map(a => a.date));
-    [{ e: start }, ...links].sort((a, b) => when(a.e) - when(b.e)).forEach(l => {
-      const item = l.e.items[0], line = add(new Date(when(l.e)).toISOString().slice(0, 10) + "  ");
-      const link = document.createElement("a");
-      link.href = item.url; link.textContent = item.title;
-      link.target = "_blank"; link.rel = "noopener noreferrer";
-      line.append(link);
-      add(!l.words ? "▶ Starting story" :
-        `↳ shares: ${l.words.join(", ")}` + (l.via ? ` (indirect, through "${l.via}")` : ""));
-    });
-  }
-  card.append(box);
-}
-
-
-Object.keys(TOPICS).forEach(topic => {
-  const button = document.createElement("button");
-  button.textContent = topic;
-  button.setAttribute("aria-pressed", picked.includes(topic));
-  button.onclick = () => {
-    picked = picked.includes(topic) ? picked.filter(t => t !== topic) : [...picked, topic];
-    button.setAttribute("aria-pressed", picked.includes(topic));
-    save("picked", picked); beep(520); render();
-  };
-  $("filters").append(button);
-});
-$("watch").value = load("watch", "");
-$("watch").oninput = () => { save("watch", $("watch").value); render(); };
-$("relay").value = load("relay", "");
-$("relay").onchange = () => { save("relay", $("relay").value); Object.keys(cache).forEach(k => delete cache[k]); };
-$("key").value = load("key", "");
-$("key").onchange = () => save("key", $("key").value);
-$("search").onchange = () => {
-  const typed = $("search").value.trim();
-  if (!typed) return;
-  openFile(names.find(n => n.toLowerCase() === typed.toLowerCase()) || typed);
-};
-$("mission").onclick = () => {
-  const fresh = names.filter(n => !seen.includes(n));
-  if (!fresh.length) return;
-  target = fresh[Math.floor(Math.random() * fresh.length)];
-  $("order").textContent = `Locate and open: ${target}`;
-  beep(300, 0.2);
-};
-
-
-async function drawMap() {
-  const world = await getJSON("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json");
-  const shapes = topojson.feature(world, world.objects.countries).features
-    .filter(f => f.properties.name !== "Antarctica");
-  const projection = d3.geoNaturalEarth1().fitSize([1000, 550], { type:"FeatureCollection", features:shapes });
-  const svg = d3.select("#map"), layer = svg.append("g");
-  layer.selectAll("path").data(shapes).join("path")
-    .attr("class", "country")
-    .attr("d", d3.geoPath(projection))
-    .each(function (f) {
-      const name = FIXES[f.properties.name] || f.properties.name;
-      names.push(name);
-      paths[name] = this;
-      if (seen.includes(name)) this.classList.add("seen");
-    })
-    .on("click", (event, f) => openFile(FIXES[f.properties.name] || f.properties.name))
-    .append("title").text(f => target ? "" : f.properties.name);
-  
-  layer.selectAll("path").on("mouseenter", function (event, f) {
-    this.querySelector("title").textContent = target ? "Unidentified" : f.properties.name;
-  });
-  svg.call(d3.zoom().scaleExtent([1, 20]).on("zoom", e => layer.attr("transform", e.transform)));
-  names.sort().forEach(n => $("names").append(new Option(n)));
-}
-showRank();
-drawMap().catch(() => $("order").textContent = "Map failed to load. The search box still works.");
-</script>
+<script type="py" src="./main.py"></script>
 </body>
 </html>
