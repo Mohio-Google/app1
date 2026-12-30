@@ -15,7 +15,7 @@ from pyodide.ffi.wrappers import add_event_listener
 from pyodide.http import pyfetch
 
 RELAY = "https://news-watcher.publicinfolmao.site/relay"
-MAP_FILE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson"
+MAP_FILE = "countries.geojson"
 
 TOPICS = {
     "Military": "military army troops missile drone war defence defense navy strike strikes".split(),
