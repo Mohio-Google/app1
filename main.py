@@ -1,8 +1,3 @@
-"""
-Red Signal - an open source news terminal.
-Click a country to collect recent headlines, group them and find links between them.
-Runs in the visitor's browser with PyScript.
-"""
 import asyncio
 import json
 import math
@@ -492,7 +487,7 @@ def new_mission(event):
 def change_zoom(step):
     global zoom
     zoom = min(800, max(100, zoom + step))
-    find("map").setAttribute("width", f"{zoom}%")
+    find("map").style.width = f"{zoom}%"
 
 
 def zoom_in(event):
