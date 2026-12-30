@@ -14,7 +14,6 @@ from pyscript import document, window
 from pyodide.ffi.wrappers import add_event_listener
 from pyodide.http import pyfetch
 
-
 RELAY = "https://news-watcher.publicinfolmao.site/relay"
 MAP_FILE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson"
 
@@ -30,16 +29,17 @@ SMALL_WORDS = "the and for with from that this says said after over into amid ne
 BETTER_NAMES = {"Russian Federation": "Russia", "Republic of Korea": "South Korea",
                 "Dem. Rep. Korea": "North Korea", "Lao PDR": "Laos", "Brunei Darussalam": "Brunei"}
 
-
 current_country = ""
 mission_country = ""
 search_days = 7
 articles = []
 sound = None
 last_gdelt_time = 0
-zoom = 100
-map_shapes = {}     
-recent_searches = {} 
+view_x, view_y, view_width = 0, 0, 1000
+fingers = {}
+drag_distance = 0
+map_shapes = {}
+recent_searches = {}
 
 
 def load(name, backup):
@@ -60,14 +60,13 @@ opened_countries = load("seen", [])
 chosen_topics = load("picked", [])
 
 
-
 def find(element_id):
     return document.getElementById(element_id)
 
 
 def create(tag, text="", style=""):
     element = document.createElement(tag)
-    element.textContent = text  
+    element.textContent = text
     element.className = style
     return element
 
@@ -118,7 +117,6 @@ def new_article(title, url, site, date):
 
 
 async def read_feed(address, outlet, country=""):
-    """Reads a news feed. If a country is given, keeps only stories that mention it."""
     text = await download(RELAY + "?url=" + quote(address, safe=""))
     results = []
     for item in ET.fromstring(text).iter("item"):
@@ -171,7 +169,6 @@ async def read_guardian(country, key):
 
 
 async def search_all_sources(country):
-    """Asks every source at the same time. A broken source does not stop the others."""
     word = quote(country)
     sources = {
         "Google News": read_feed(f"https://news.google.com/rss/search?q={word}+when:{search_days}d&hl=en-US&gl=US&ceid=US:en", "Google News"),
@@ -233,7 +230,6 @@ def get_score(event):
 
 
 def group_into_events(article_list):
-    """Headlines with enough words in common are treated as the same event."""
     events = []
     for article in article_list:
         words = get_key_words(article["title"])
@@ -323,7 +319,6 @@ def show_event(event, events):
     find("results").append(card)
 
 
-
 def count_words(events):
     counts = {}
     for event in events:
@@ -347,7 +342,7 @@ def best_links(source, events, used, counts, how_many):
         for word in source["words"] & event["words"]:
             if counts[word] <= limit:
                 shared.append(word)
-                strength += math.log(len(events) / counts[word]) 
+                strength += math.log(len(events) / counts[word])
         if len(shared) >= 2:
             links.append({"event": event, "shared": shared, "source": source, "strength": strength})
     links.sort(key=get_strength, reverse=True)
@@ -373,7 +368,6 @@ def get_step_date(step):
 
 
 def create_shape(parent, tag, settings, text=""):
-    """Adds one SVG shape (line, circle or text) to the drawing."""
     shape = document.createElementNS("http://www.w3.org/2000/svg", tag)
     for name, value in settings.items():
         shape.setAttribute(name, str(value))
@@ -383,7 +377,6 @@ def create_shape(parent, tag, settings, text=""):
 
 
 def place_dots(start, links):
-    """Start in the middle, direct links around it, indirect links further out."""
     positions = {id(start): (250, 210)}
     direct = [link for link in links if link["source"] is start]
     angles = {}
@@ -416,7 +409,6 @@ def draw_graph(box, start, links, timeline):
     positions = place_dots(start, links)
     picture = create_shape(box, "svg", {"viewBox": "0 0 500 420", "width": "100%"})
 
-
     for link in links:
         x1, y1 = positions[id(link["source"])]
         x2, y2 = positions[id(link["event"])]
@@ -444,7 +436,6 @@ def fill_dots(box, start, events):
     box.append(create("p", "Red dot: your story. Thicker lines share more words. Tap a dot to read it. "
                            "A line suggests a link but does not prove it."))
     draw_graph(box, start, links, timeline)
-
 
     for number, step in enumerate(timeline, 1):
         article = step["event"]["articles"][0]
@@ -476,16 +467,16 @@ async def open_country(country):
     check_mission(country)
 
     saved = recent_searches.get(country)
-    if saved and time.time() - saved["time"] < 600:  
+    if saved and time.time() - saved["time"] < 600:
         search_days = saved["days"]
         found = saved["found"]
         failed = []
     else:
-        for days in [7, 30]:  
+        for days in [7, 30]:
             search_days = days
             found, failed = await search_all_sources(country)
             if country != current_country:
-                return  
+                return
             if has_useful(found):
                 break
             find("status").textContent = "Nothing found. Searching 30 days back…"
@@ -516,7 +507,6 @@ def start_search(country):
     asyncio.ensure_future(open_country(country))
 
 
-
 def toggle_sound(event):
     global sound
     if sound is None:
@@ -539,18 +529,100 @@ def new_mission(event):
         find("order").textContent = "Locate and open: " + mission_country
 
 
-def change_zoom(step):
-    global zoom
-    zoom = min(800, max(100, zoom + step))
-    find("map").style.width = f"{zoom}%"
+def show_view():
+    global view_x, view_y
+    height = view_width * 0.395
+    view_x = min(max(view_x, 0), 1000 - view_width)
+    view_y = min(max(view_y, 0), 395 - height)
+    find("map").setAttribute("viewBox", f"{view_x} {view_y} {view_width} {height}")
+
+
+def zoom_at(factor, screen_x, screen_y):
+    global view_x, view_y, view_width
+    box = find("map").getBoundingClientRect()
+    across = (screen_x - box.left) / box.width
+    down = (screen_y - box.top) / box.height
+    new_width = min(max(view_width / factor, 40), 1000)
+    view_x += across * (view_width - new_width)
+    view_y += down * (view_width - new_width) * 0.395
+    view_width = new_width
+    show_view()
+
+
+def move_map(screen_x, screen_y):
+    global view_x, view_y
+    scale = view_width / find("map").getBoundingClientRect().width
+    view_x -= screen_x * scale
+    view_y -= screen_y * scale
+    show_view()
+
+
+def zoom_button(factor):
+    box = find("map").getBoundingClientRect()
+    zoom_at(factor, box.left + box.width / 2, box.top + box.height / 2)
 
 
 def zoom_in(event):
-    change_zoom(100)
+    zoom_button(1.5)
 
 
 def zoom_out(event):
-    change_zoom(-100)
+    zoom_button(1 / 1.5)
+
+
+def mouse_wheel(event):
+    event.preventDefault()
+    factor = 1.25 if event.deltaY < 0 else 0.8
+    zoom_at(factor, event.clientX, event.clientY)
+
+
+def pointer_down(event):
+    global drag_distance
+    if not fingers:
+        drag_distance = 0
+    fingers[event.pointerId] = (event.clientX, event.clientY)
+
+
+def middle_and_gap():
+    (x1, y1), (x2, y2) = list(fingers.values())[:2]
+    return (x1 + x2) / 2, (y1 + y2) / 2, math.hypot(x2 - x1, y2 - y1)
+
+
+def pointer_move(event):
+    global drag_distance
+    if event.pointerId not in fingers:
+        return
+    old_x, old_y = fingers[event.pointerId]
+    if len(fingers) == 1:
+        fingers[event.pointerId] = (event.clientX, event.clientY)
+        drag_distance += abs(event.clientX - old_x) + abs(event.clientY - old_y)
+        move_map(event.clientX - old_x, event.clientY - old_y)
+    else:
+        before_x, before_y, before_gap = middle_and_gap()
+        fingers[event.pointerId] = (event.clientX, event.clientY)
+        x, y, gap = middle_and_gap()
+        drag_distance = 100
+        if before_gap > 0 and gap > 0:
+            zoom_at(gap / before_gap, x, y)
+        move_map(x - before_x, y - before_y)
+
+
+def pointer_up(event):
+    fingers.pop(event.pointerId, None)
+
+
+def set_up_map_controls():
+    world = find("map")
+    world.style.touchAction = "none"
+    world.style.userSelect = "none"
+    world.style.cursor = "grab"
+    add_event_listener(world, "wheel", mouse_wheel)
+    add_event_listener(world, "pointerdown", pointer_down)
+    add_event_listener(world, "pointermove", pointer_move)
+    add_event_listener(window, "pointerup", pointer_up)
+    add_event_listener(window, "pointercancel", pointer_up)
+    add_event_listener(find("zoomin"), "click", zoom_in)
+    add_event_listener(find("zoomout"), "click", zoom_out)
 
 
 def search_typed(event):
@@ -589,9 +661,7 @@ def add_topic_button(topic):
     find("filters").append(button)
 
 
-
 def make_outline(geometry):
-    """Turns longitude and latitude points into an SVG drawing path."""
     polygons = geometry["coordinates"]
     if geometry["type"] == "Polygon":
         polygons = [polygons]
@@ -619,12 +689,13 @@ def add_country(name, geometry):
 
     def on_hover(event):
         if mission_country:
-            label.textContent = "Unidentified"  
+            label.textContent = "Unidentified"
         else:
             label.textContent = name
 
     def on_click(event):
-        start_search(name)
+        if drag_distance < 8:
+            start_search(name)
 
     add_event_listener(shape, "mouseenter", on_hover)
     add_event_listener(shape, "click", on_click)
@@ -648,7 +719,6 @@ async def draw_map():
         find("order").textContent = "Map failed to load. The search box still works."
 
 
-
 def start():
     show_rank()
     for topic in TOPICS:
@@ -659,8 +729,7 @@ def start():
     add_event_listener(find("key"), "change", key_changed)
     add_event_listener(find("sound"), "click", toggle_sound)
     add_event_listener(find("mission"), "click", new_mission)
-    add_event_listener(find("zoomin"), "click", zoom_in)
-    add_event_listener(find("zoomout"), "click", zoom_out)
+    set_up_map_controls()
     add_event_listener(find("search"), "change", search_typed)
     asyncio.ensure_future(draw_map())
 
