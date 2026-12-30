@@ -178,6 +178,10 @@ async def search_all_sources(country):
         "UN News": read_feed("https://news.un.org/feed/subscribe/en/news/all/rss.xml", "UN News", country),
         "GDELT": read_gdelt(country),
     }
+    for extra in get_watch_words()[:3]:
+        query = quote(f"{country} {extra}")
+        sources[f"Google News ({extra})"] = read_feed(f"https://news.google.com/rss/search?q={query}+when:{search_days}d&hl=en-US&gl=US&ceid=US:en", "Google News")
+        sources[f"Bing News ({extra})"] = read_feed(f"https://www.bing.com/news/search?q={query}&format=rss", "Bing News")
     key = find("key").value.strip()
     if key:
         sources["Guardian"] = read_guardian(country, key)
@@ -191,7 +195,30 @@ async def search_all_sources(country):
             failed.append(names[number])
         else:
             found.extend(answers[number])
-    return found, failed
+    return remove_duplicates(found), failed
+
+
+def get_watch_words():
+    words = []
+    for word in find("watch").value.lower().split(","):
+        if word.strip():
+            words.append(word.strip())
+    return words
+
+
+def mentions(title, word):
+    return re.search(r"\b" + re.escape(word) + r"(s|es)?\b", title.lower()) is not None
+
+
+def remove_duplicates(article_list):
+    seen_stories = set()
+    unique = []
+    for article in article_list:
+        story = (article["title"].lower(), article["site"].lower())
+        if story not in seen_stories:
+            seen_stories.add(story)
+            unique.append(article)
+    return unique
 
 
 def get_words(title):
@@ -247,25 +274,29 @@ def group_into_events(article_list):
 
 
 def score_event(event, watch_words):
-    title = event["articles"][0]["title"]
     tags = []
-    score = 0
+    watch_matches = 0
+    topic_matches = 0
     for word in watch_words:
-        if word in title.lower():
-            tags.append(word)
-            score += 3
+        for article in event["articles"]:
+            if mentions(article["title"], word):
+                tags.append(word)
+                watch_matches += 1
+                break
     for topic in TOPICS:
-        if get_words(title) & set(TOPICS[topic]):
-            tags.append(topic)
-            if topic in chosen_topics:
-                score += 2
+        for keyword in TOPICS[topic]:
+            if mentions(event["articles"][0]["title"], keyword):
+                tags.append(topic)
+                if topic in chosen_topics:
+                    topic_matches += 1
+                break
 
     sites = set()
     for article in event["articles"]:
         sites.add(article["site"])
     event["outlets"] = len(sites)
     event["tags"] = tags
-    event["score"] = score + min(len(sites), 5)
+    event["score"] = (watch_matches, topic_matches, len(sites), event["articles"][0]["date"])
 
 
 def show_report():
@@ -275,10 +306,7 @@ def show_report():
             useful.append(article)
     useful.sort(key=get_date, reverse=True)
 
-    watch_words = []
-    for word in find("watch").value.lower().split(","):
-        if word.strip():
-            watch_words.append(word.strip())
+    watch_words = get_watch_words()
 
     events = group_into_events(useful)
     for event in events:
@@ -457,6 +485,7 @@ def check_mission(country):
 
 async def open_country(country):
     global current_country, search_days, articles
+    is_new_country = country != current_country
     current_country = country
     find("title").textContent = country
     find("results").replaceChildren()
@@ -464,9 +493,11 @@ async def open_country(country):
     for name in map_shapes:
         map_shapes[name].classList.toggle("active", name == country)
     beep(440)
-    check_mission(country)
+    if is_new_country:
+        check_mission(country)
 
-    saved = recent_searches.get(country)
+    search_name = (country, tuple(get_watch_words()))
+    saved = recent_searches.get(search_name)
     if saved and time.time() - saved["time"] < 600:
         search_days = saved["days"]
         found = saved["found"]
@@ -481,7 +512,7 @@ async def open_country(country):
                 break
             find("status").textContent = "Nothing found. Searching 30 days back…"
         if not failed:
-            recent_searches[country] = {"time": time.time(), "days": search_days, "found": found}
+            recent_searches[search_name] = {"time": time.time(), "days": search_days, "found": found}
     articles = found
 
     if has_useful(articles):
@@ -626,6 +657,11 @@ def watch_changed(event):
     show_report()
 
 
+def watch_entered(event):
+    if event.key == "Enter" and current_country:
+        start_search(current_country)
+
+
 def key_changed(event):
     save("key", find("key").value)
 
@@ -721,6 +757,7 @@ def start():
     find("watch").value = load("watch", "")
     find("key").value = load("key", "")
     add_event_listener(find("watch"), "input", watch_changed)
+    add_event_listener(find("watch"), "keydown", watch_entered)
     add_event_listener(find("key"), "change", key_changed)
     add_event_listener(find("sound"), "click", toggle_sound)
     add_event_listener(find("mission"), "click", new_mission)
