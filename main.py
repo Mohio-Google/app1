@@ -531,9 +531,9 @@ def new_mission(event):
 
 def show_view():
     global view_x, view_y
-    height = view_width * 0.395
+    height = view_width * 0.55
     view_x = min(max(view_x, 0), 1000 - view_width)
-    view_y = min(max(view_y, 0), 395 - height)
+    view_y = min(max(view_y, 0), 550 - height)
     find("map").setAttribute("viewBox", f"{view_x} {view_y} {view_width} {height}")
 
 
@@ -542,9 +542,9 @@ def zoom_at(factor, screen_x, screen_y):
     box = find("map").getBoundingClientRect()
     across = (screen_x - box.left) / box.width
     down = (screen_y - box.top) / box.height
-    new_width = min(max(view_width / factor, 40), 1000)
+    new_width = min(max(view_width / factor, 50), 1000)
     view_x += across * (view_width - new_width)
-    view_y += down * (view_width - new_width) * 0.395
+    view_y += down * (view_width - new_width) * 0.55
     view_width = new_width
     show_view()
 
@@ -557,22 +557,9 @@ def move_map(screen_x, screen_y):
     show_view()
 
 
-def zoom_button(factor):
-    box = find("map").getBoundingClientRect()
-    zoom_at(factor, box.left + box.width / 2, box.top + box.height / 2)
-
-
-def zoom_in(event):
-    zoom_button(1.5)
-
-
-def zoom_out(event):
-    zoom_button(1 / 1.5)
-
-
 def mouse_wheel(event):
     event.preventDefault()
-    factor = 1.25 if event.deltaY < 0 else 0.8
+    factor = 2 ** (-event.deltaY * 0.002)
     zoom_at(factor, event.clientX, event.clientY)
 
 
@@ -613,6 +600,7 @@ def pointer_up(event):
 
 def set_up_map_controls():
     world = find("map")
+    show_view()
     world.style.touchAction = "none"
     world.style.userSelect = "none"
     world.style.cursor = "grab"
@@ -621,8 +609,6 @@ def set_up_map_controls():
     add_event_listener(world, "pointermove", pointer_move)
     add_event_listener(window, "pointerup", pointer_up)
     add_event_listener(window, "pointercancel", pointer_up)
-    add_event_listener(find("zoomin"), "click", zoom_in)
-    add_event_listener(find("zoomout"), "click", zoom_out)
 
 
 def search_typed(event):
@@ -661,6 +647,16 @@ def add_topic_button(topic):
     find("filters").append(button)
 
 
+def project(longitude, latitude):
+    x_angle = math.radians(longitude)
+    y_angle = math.radians(latitude)
+    y2 = y_angle ** 2
+    y4 = y2 ** 2
+    x = x_angle * (0.8707 - 0.131979 * y2 + y4 * (-0.013791 + y4 * (0.003971 * y2 - 0.001529 * y4)))
+    y = y_angle * (1.007226 + y2 * (0.015085 + y4 * (-0.044475 + 0.028874 * y2 - 0.005916 * y4)))
+    return 500 + 182.8 * x, 275 - 182.8 * (y - 0.175)
+
+
 def make_outline(geometry):
     polygons = geometry["coordinates"]
     if geometry["type"] == "Polygon":
@@ -670,8 +666,7 @@ def make_outline(geometry):
         for ring in polygon:
             points = []
             for longitude, latitude in ring:
-                x = (longitude + 180) / 0.36
-                y = (84 - latitude) / 0.36
+                x, y = project(longitude, latitude)
                 points.append(f"{x:.1f},{y:.1f}")
             path += "M" + "L".join(points) + "Z"
     return path
