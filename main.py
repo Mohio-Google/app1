@@ -38,8 +38,8 @@ articles = []
 sound = None
 last_gdelt_time = 0
 zoom = 100
-map_shapes = {}      
-recent_searches = {}  
+map_shapes = {}     
+recent_searches = {} 
 
 
 def load(name, backup):
@@ -106,7 +106,6 @@ def show_rank():
     find("rank").textContent = f"Rank: {rank}. Files opened: {total}"
 
 
-
 async def download(url):
     reply = await asyncio.wait_for(pyfetch(url), 20)
     if not reply.ok:
@@ -147,7 +146,6 @@ async def read_feed(address, outlet, country=""):
 
 async def read_gdelt(country):
     global last_gdelt_time
-
     my_turn = max(time.time(), last_gdelt_time + 5.5)
     last_gdelt_time = my_turn
     await asyncio.sleep(my_turn - time.time())
@@ -363,7 +361,6 @@ def find_links(start, events):
     for link in links:
         used.append(link["event"])
 
-
     for link in list(links):
         for next_link in best_links(link["event"], events, used, counts, 1):
             used.append(next_link["event"])
@@ -375,27 +372,85 @@ def get_step_date(step):
     return step["event"]["articles"][0]["date"]
 
 
+def create_shape(parent, tag, settings, text=""):
+    """Adds one SVG shape (line, circle or text) to the drawing."""
+    shape = document.createElementNS("http://www.w3.org/2000/svg", tag)
+    for name, value in settings.items():
+        shape.setAttribute(name, str(value))
+    shape.textContent = text
+    parent.append(shape)
+    return shape
+
+
+def place_dots(start, links):
+    """Start in the middle, direct links around it, indirect links further out."""
+    positions = {id(start): (250, 210)}
+    direct = [link for link in links if link["source"] is start]
+    angles = {}
+    for number, link in enumerate(direct):
+        angle = 2 * math.pi * number / len(direct) - math.pi / 2
+        angles[id(link["event"])] = angle
+        positions[id(link["event"])] = (250 + 105 * math.cos(angle), 210 + 105 * math.sin(angle))
+    for link in links:
+        if link["source"] is not start:
+            angle = angles[id(link["source"])] + 0.35
+            positions[id(link["event"])] = (250 + 185 * math.cos(angle), 210 + 185 * math.sin(angle))
+    return positions
+
+
+def add_dot(picture, position, number, article, is_start):
+    x, y = position
+    colour = "#a3241b" if is_start else "#241f16"
+    dot = create_shape(picture, "circle", {"cx": x, "cy": y, "r": 15, "fill": colour, "style": "cursor:pointer"})
+    create_shape(dot, "title", {}, article["title"])
+    create_shape(picture, "text", {"x": x, "y": y + 5, "text-anchor": "middle", "fill": "white",
+                                   "style": "pointer-events:none"}, str(number))
+
+    def open_article(click):
+        window.open(article["url"], "_blank", "noopener")
+
+    add_event_listener(dot, "click", open_article)
+
+
+def draw_graph(box, start, links, timeline):
+    positions = place_dots(start, links)
+    picture = create_shape(box, "svg", {"viewBox": "0 0 500 420", "width": "100%"})
+
+
+    for link in links:
+        x1, y1 = positions[id(link["source"])]
+        x2, y2 = positions[id(link["event"])]
+        create_shape(picture, "line", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "stroke": "#a3241b",
+                                       "stroke-width": min(len(link["shared"]), 5)})
+        create_shape(picture, "text", {"x": (x1 + x2) / 2, "y": (y1 + y2) / 2, "text-anchor": "middle",
+                                       "font-size": 11, "fill": "#241f16", "stroke": "#d9cba3",
+                                       "stroke-width": 3, "paint-order": "stroke"},
+                     ", ".join(link["shared"][:2]))
+
+    for number, step in enumerate(timeline, 1):
+        event = step["event"]
+        add_dot(picture, positions[id(event)], number, event["articles"][0], event is start)
+
+
 def fill_dots(box, start, events):
     links = find_links(start, events)
+    box.replaceChildren()
     if not links:
-        box.replaceChildren(create("p", "No links found."))
+        box.append(create("p", "No links found."))
         return
-    box.replaceChildren(create("p", "Timeline, oldest first. Shared words suggest a link but do not prove it."))
 
-    timeline = [{"event": start, "shared": [], "source": None}] + links
+    timeline = [{"event": start, "shared": []}] + links
     timeline.sort(key=get_step_date)
-    for step in timeline:
+    box.append(create("p", "Red dot: your story. Thicker lines share more words. Tap a dot to read it. "
+                           "A line suggests a link but does not prove it."))
+    draw_graph(box, start, links, timeline)
+
+
+    for number, step in enumerate(timeline, 1):
         article = step["event"]["articles"][0]
-        line = create("p", f"{article['date']:%Y-%m-%d} ")
+        line = create("p", f"{number}. {article['date']:%Y-%m-%d} ")
         line.append(create_link(article))
-
-        reason = "▶ Starting story"
-        if step["shared"]:
-            reason = "↳ shares: " + ", ".join(step["shared"])
-        if step["source"] and step["source"] is not start:
-            reason += f" (through: {step['source']['articles'][0]['title']})"
-        box.append(line, create("p", reason))
-
+        box.append(line)
 
 
 def check_mission(country):
@@ -426,7 +481,7 @@ async def open_country(country):
         found = saved["found"]
         failed = []
     else:
-        for days in [7, 30]: 
+        for days in [7, 30]:  
             search_days = days
             found, failed = await search_all_sources(country)
             if country != current_country:
@@ -564,7 +619,7 @@ def add_country(name, geometry):
 
     def on_hover(event):
         if mission_country:
-            label.textContent = "Unidentified" 
+            label.textContent = "Unidentified"  
         else:
             label.textContent = name
 
@@ -593,7 +648,7 @@ async def draw_map():
         find("order").textContent = "Map failed to load. The search box still works."
 
 
-# ================= START =================
+
 def start():
     show_rank()
     for topic in TOPICS:
