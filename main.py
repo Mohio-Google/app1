@@ -1,0 +1,618 @@
+"""
+Red Signal - an open source news terminal.
+Click a country to collect recent headlines, group them and find links between them.
+Runs in the visitor's browser with PyScript.
+"""
+import asyncio
+import json
+import math
+import random
+import re
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
+
+from js import AudioContext
+from pyscript import document, window
+from pyodide.ffi.wrappers import add_event_listener
+from pyodide.http import pyfetch
+
+
+RELAY = "https://news-watcher.publicinfolmao.site/relay"
+MAP_FILE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson"
+
+TOPICS = {
+    "Military": "military army troops missile drone war defence defense navy strike strikes".split(),
+    "Diplomacy": "talks summit treaty diplomat minister president sanctions".split(),
+    "Economy": "economy trade tariff tariffs inflation market bank debt".split(),
+    "Unrest": "protest protests riot coup election unrest arrest".split(),
+    "Energy": "oil gas nuclear energy pipeline power".split(),
+}
+NOISE_WORDS = "opinion editorial horoscope celebrity football cricket soccer tennis recipe".split()
+SMALL_WORDS = "the and for with from that this says said after over into amid new has have will are was its his her their about".split()
+BETTER_NAMES = {"Russian Federation": "Russia", "Republic of Korea": "South Korea",
+                "Dem. Rep. Korea": "North Korea", "Lao PDR": "Laos", "Brunei Darussalam": "Brunei"}
+
+
+current_country = ""
+mission_country = ""
+search_days = 7
+articles = []
+sound = None
+last_gdelt_time = 0
+zoom = 100
+map_shapes = {}      
+recent_searches = {}  
+
+
+def load(name, backup):
+    try:
+        value = json.loads(window.localStorage.getItem(name))
+        if value:
+            return value
+    except Exception:
+        pass
+    return backup
+
+
+def save(name, value):
+    window.localStorage.setItem(name, json.dumps(value))
+
+
+opened_countries = load("seen", [])
+chosen_topics = load("picked", [])
+
+
+
+def find(element_id):
+    return document.getElementById(element_id)
+
+
+def create(tag, text="", style=""):
+    element = document.createElement(tag)
+    element.textContent = text  
+    element.className = style
+    return element
+
+
+def create_link(article):
+    link = create("a", article["title"])
+    link.href = article["url"]
+    link.target = "_blank"
+    link.rel = "noopener noreferrer"
+    return link
+
+
+def beep(pitch):
+    if sound is None:
+        return
+    tone = sound.createOscillator()
+    tone.frequency.value = pitch
+    tone.connect(sound.destination)
+    tone.start()
+    tone.stop(sound.currentTime + 0.08)
+
+
+def show_rank():
+    total = len(opened_countries)
+    rank = "Recruit"
+    if total >= 3:
+        rank = "Scout"
+    if total >= 8:
+        rank = "Analyst"
+    if total >= 15:
+        rank = "Major"
+    if total >= 30:
+        rank = "Colonel"
+    if total >= 60:
+        rank = "Marshal"
+    find("rank").textContent = f"Rank: {rank}. Files opened: {total}"
+
+
+
+async def download(url):
+    reply = await asyncio.wait_for(pyfetch(url), 20)
+    if not reply.ok:
+        raise OSError("request failed")
+    return await reply.string()
+
+
+def new_article(title, url, site, date):
+    return {"title": title, "url": url, "site": site, "date": date}
+
+
+async def read_feed(address, outlet, country=""):
+    """Reads a news feed. If a country is given, keeps only stories that mention it."""
+    text = await download(RELAY + "?url=" + quote(address, safe=""))
+    results = []
+    for item in ET.fromstring(text).iter("item"):
+        title = item.findtext("title", "")
+        everything = title + " " + item.findtext("description", "")
+        if country and not re.search(r"\b" + re.escape(country) + r"\b", everything, re.IGNORECASE):
+            continue
+
+        site = outlet
+        for part in item:
+            if part.tag.lower().endswith("source") and part.text:
+                site = part.text
+
+        try:
+            date = parsedate_to_datetime(item.findtext("pubDate", ""))
+        except (TypeError, ValueError):
+            continue
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+
+        title = title.replace(" - " + site, "")
+        results.append(new_article(title, item.findtext("link", ""), site, date))
+    return results
+
+
+async def read_gdelt(country):
+    global last_gdelt_time
+
+    my_turn = max(time.time(), last_gdelt_time + 5.5)
+    last_gdelt_time = my_turn
+    await asyncio.sleep(my_turn - time.time())
+
+    words = quote(f'"{country}" sourcelang:english')
+    text = await download("https://api.gdeltproject.org/api/v2/doc/doc?mode=artlist&format=json"
+                          f"&maxrecords=60&query={words}&timespan={search_days}d")
+    results = []
+    for entry in json.loads(text).get("articles", []):
+        date = datetime.strptime(entry["seendate"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        results.append(new_article(entry["title"], entry["url"], entry["domain"], date))
+    return results
+
+
+async def read_guardian(country, key):
+    text = await download("https://content.guardianapis.com/search?order-by=newest&page-size=40"
+                          f"&q={quote(country)}&api-key={quote(key)}")
+    results = []
+    for entry in json.loads(text)["response"]["results"]:
+        date = datetime.fromisoformat(entry["webPublicationDate"].replace("Z", "+00:00"))
+        results.append(new_article(entry["webTitle"], entry["webUrl"], "The Guardian", date))
+    return results
+
+
+async def search_all_sources(country):
+    """Asks every source at the same time. A broken source does not stop the others."""
+    word = quote(country)
+    sources = {
+        "Google News": read_feed(f"https://news.google.com/rss/search?q={word}+when:{search_days}d&hl=en-US&gl=US&ceid=US:en", "Google News"),
+        "Bing News": read_feed(f"https://www.bing.com/news/search?q={word}&format=rss", "Bing News"),
+        "BBC": read_feed("https://feeds.bbci.co.uk/news/world/rss.xml", "BBC", country),
+        "Al Jazeera": read_feed("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", country),
+        "UN News": read_feed("https://news.un.org/feed/subscribe/en/news/all/rss.xml", "UN News", country),
+        "GDELT": read_gdelt(country),
+    }
+    key = find("key").value.strip()
+    if key:
+        sources["Guardian"] = read_guardian(country, key)
+
+    answers = await asyncio.gather(*sources.values(), return_exceptions=True)
+    names = list(sources.keys())
+    found = []
+    failed = []
+    for number in range(len(names)):
+        if isinstance(answers[number], BaseException):
+            failed.append(names[number])
+        else:
+            found.extend(answers[number])
+    return found, failed
+
+
+def get_words(title):
+    return set(re.findall(r"[a-z0-9]+", title.lower()))
+
+
+def get_key_words(title):
+    key_words = set()
+    for word in get_words(title):
+        if len(word) > 2 and word not in SMALL_WORDS and word not in current_country.lower():
+            key_words.add(word)
+    return key_words
+
+
+def is_useful(article):
+    oldest_allowed = datetime.now(timezone.utc) - timedelta(days=search_days)
+    for word in get_words(article["title"]):
+        if word in NOISE_WORDS:
+            return False
+    return article["date"] >= oldest_allowed and article["url"].startswith("http")
+
+
+def has_useful(article_list):
+    for article in article_list:
+        if is_useful(article):
+            return True
+    return False
+
+
+def get_date(article):
+    return article["date"]
+
+
+def get_score(event):
+    return event["score"]
+
+
+def group_into_events(article_list):
+    """Headlines with enough words in common are treated as the same event."""
+    events = []
+    for article in article_list:
+        words = get_key_words(article["title"])
+        match = None
+        for event in events:
+            same = len(words & event["words"])
+            if same >= 3 and same / len(words | event["words"]) >= 0.35:
+                match = event
+                break
+        if match:
+            match["articles"].append(article)
+        else:
+            events.append({"words": words, "articles": [article]})
+    return events
+
+
+def score_event(event, watch_words):
+    title = event["articles"][0]["title"]
+    tags = []
+    score = 0
+    for word in watch_words:
+        if word in title.lower():
+            tags.append(word)
+            score += 3
+    for topic in TOPICS:
+        if get_words(title) & set(TOPICS[topic]):
+            tags.append(topic)
+            if topic in chosen_topics:
+                score += 2
+
+    sites = set()
+    for article in event["articles"]:
+        sites.add(article["site"])
+    event["outlets"] = len(sites)
+    event["tags"] = tags
+    event["score"] = score + min(len(sites), 5)
+
+
+def show_report():
+    useful = []
+    for article in articles:
+        if is_useful(article):
+            useful.append(article)
+    useful.sort(key=get_date, reverse=True)
+
+    watch_words = []
+    for word in find("watch").value.lower().split(","):
+        if word.strip():
+            watch_words.append(word.strip())
+
+    events = group_into_events(useful)
+    for event in events:
+        score_event(event, watch_words)
+    events.sort(key=get_score, reverse=True)
+
+    find("results").replaceChildren(create("p", f"{len(events)} events from {len(useful)} reports."))
+    for event in events[:40]:
+        show_event(event, events)
+
+
+def show_event(event, events):
+    card = create("article")
+    label = "Single source"
+    if event["outlets"] > 1:
+        label = f"{event['outlets']} outlets"
+    card.append(create("span", label, "tag"))
+    for tag in event["tags"]:
+        card.append(create("span", tag, "tag"))
+
+    for article in event["articles"][:4]:
+        line = create("p")
+        line.append(create_link(article), f" ({article['site']}, {article['date']:%Y-%m-%d})")
+        card.append(line)
+
+    button = create("button", "Connect the dots")
+    box = create("div", "", "dots")
+
+    def toggle_dots(click):
+        if box.isConnected:
+            box.remove()
+        else:
+            fill_dots(box, event, events)
+            card.append(box)
+
+    add_event_listener(button, "click", toggle_dots)
+    card.append(button)
+    find("results").append(card)
+
+
+
+def count_words(events):
+    counts = {}
+    for event in events:
+        for word in event["words"]:
+            counts[word] = counts.get(word, 0) + 1
+    return counts
+
+
+def get_strength(link):
+    return link["strength"]
+
+
+def best_links(source, events, used, counts, how_many):
+    limit = max(3, len(events) * 0.2)
+    links = []
+    for event in events:
+        if event in used:
+            continue
+        shared = []
+        strength = 0
+        for word in source["words"] & event["words"]:
+            if counts[word] <= limit:
+                shared.append(word)
+                strength += math.log(len(events) / counts[word]) 
+        if len(shared) >= 2:
+            links.append({"event": event, "shared": shared, "source": source, "strength": strength})
+    links.sort(key=get_strength, reverse=True)
+    return links[:how_many]
+
+
+def find_links(start, events):
+    counts = count_words(events)
+    used = [start]
+    links = best_links(start, events, used, counts, 5)
+    for link in links:
+        used.append(link["event"])
+
+
+    for link in list(links):
+        for next_link in best_links(link["event"], events, used, counts, 1):
+            used.append(next_link["event"])
+            links.append(next_link)
+    return links
+
+
+def get_step_date(step):
+    return step["event"]["articles"][0]["date"]
+
+
+def fill_dots(box, start, events):
+    links = find_links(start, events)
+    if not links:
+        box.replaceChildren(create("p", "No links found."))
+        return
+    box.replaceChildren(create("p", "Timeline, oldest first. Shared words suggest a link but do not prove it."))
+
+    timeline = [{"event": start, "shared": [], "source": None}] + links
+    timeline.sort(key=get_step_date)
+    for step in timeline:
+        article = step["event"]["articles"][0]
+        line = create("p", f"{article['date']:%Y-%m-%d} ")
+        line.append(create_link(article))
+
+        reason = "▶ Starting story"
+        if step["shared"]:
+            reason = "↳ shares: " + ", ".join(step["shared"])
+        if step["source"] and step["source"] is not start:
+            reason += f" (through: {step['source']['articles'][0]['title']})"
+        box.append(line, create("p", reason))
+
+
+
+def check_mission(country):
+    global mission_country
+    if not mission_country:
+        return
+    if country == mission_country:
+        find("order").textContent = "Mission accomplished!"
+        mission_country = ""
+    else:
+        find("order").textContent = f"Not {mission_country}. Try again."
+
+
+async def open_country(country):
+    global current_country, search_days, articles
+    current_country = country
+    find("title").textContent = country
+    find("results").replaceChildren()
+    find("status").textContent = "Intercepting transmissions…"
+    for name in map_shapes:
+        map_shapes[name].classList.toggle("active", name == country)
+    beep(440)
+    check_mission(country)
+
+    saved = recent_searches.get(country)
+    if saved and time.time() - saved["time"] < 600:  
+        search_days = saved["days"]
+        found = saved["found"]
+        failed = []
+    else:
+        for days in [7, 30]: 
+            search_days = days
+            found, failed = await search_all_sources(country)
+            if country != current_country:
+                return  
+            if has_useful(found):
+                break
+            find("status").textContent = "Nothing found. Searching 30 days back…"
+        if not failed:
+            recent_searches[country] = {"time": time.time(), "days": search_days, "found": found}
+    articles = found
+
+    if has_useful(articles):
+        result = "DECLASSIFIED"
+        if country not in opened_countries:
+            opened_countries.append(country)
+            save("seen", opened_countries)
+            show_rank()
+        if country in map_shapes:
+            map_shapes[country].classList.add("seen")
+        beep(660)
+    else:
+        result = "NO SIGNALS"
+
+    message = f"{result}. Last {search_days} days."
+    if failed:
+        message += " Not reached: " + ", ".join(failed) + "."
+    find("status").replaceChildren(create("p", message, "stamp"))
+    show_report()
+
+
+def start_search(country):
+    asyncio.ensure_future(open_country(country))
+
+
+
+def toggle_sound(event):
+    global sound
+    if sound is None:
+        sound = AudioContext.new()
+        find("sound").textContent = "Sound on"
+    else:
+        sound = None
+        find("sound").textContent = "Sound off"
+    beep(660)
+
+
+def new_mission(event):
+    global mission_country
+    unopened = []
+    for name in map_shapes:
+        if name not in opened_countries:
+            unopened.append(name)
+    if unopened:
+        mission_country = random.choice(unopened)
+        find("order").textContent = "Locate and open: " + mission_country
+
+
+def change_zoom(step):
+    global zoom
+    zoom = min(800, max(100, zoom + step))
+    find("map").setAttribute("width", f"{zoom}%")
+
+
+def zoom_in(event):
+    change_zoom(100)
+
+
+def zoom_out(event):
+    change_zoom(-100)
+
+
+def search_typed(event):
+    typed = find("search").value.strip()
+    if not typed:
+        return
+    for name in map_shapes:
+        if name.lower() == typed.lower():
+            typed = name
+    start_search(typed)
+
+
+def watch_changed(event):
+    save("watch", find("watch").value)
+    show_report()
+
+
+def key_changed(event):
+    save("key", find("key").value)
+
+
+def add_topic_button(topic):
+    button = create("button", topic)
+    button.setAttribute("aria-pressed", str(topic in chosen_topics).lower())
+
+    def toggle_topic(click):
+        if topic in chosen_topics:
+            chosen_topics.remove(topic)
+        else:
+            chosen_topics.append(topic)
+        button.setAttribute("aria-pressed", str(topic in chosen_topics).lower())
+        save("picked", chosen_topics)
+        show_report()
+
+    add_event_listener(button, "click", toggle_topic)
+    find("filters").append(button)
+
+
+
+def make_outline(geometry):
+    """Turns longitude and latitude points into an SVG drawing path."""
+    polygons = geometry["coordinates"]
+    if geometry["type"] == "Polygon":
+        polygons = [polygons]
+    path = ""
+    for polygon in polygons:
+        for ring in polygon:
+            points = []
+            for longitude, latitude in ring:
+                x = (longitude + 180) / 0.36
+                y = (84 - latitude) / 0.36
+                points.append(f"{x:.1f},{y:.1f}")
+            path += "M" + "L".join(points) + "Z"
+    return path
+
+
+def add_country(name, geometry):
+    svg = "http://www.w3.org/2000/svg"
+    shape = document.createElementNS(svg, "path")
+    shape.setAttribute("class", "country")
+    shape.setAttribute("d", make_outline(geometry))
+    if name in opened_countries:
+        shape.classList.add("seen")
+    label = document.createElementNS(svg, "title")
+    shape.append(label)
+
+    def on_hover(event):
+        if mission_country:
+            label.textContent = "Unidentified" 
+        else:
+            label.textContent = name
+
+    def on_click(event):
+        start_search(name)
+
+    add_event_listener(shape, "mouseenter", on_hover)
+    add_event_listener(shape, "click", on_click)
+    find("map").append(shape)
+    map_shapes[name] = shape
+
+
+async def draw_map():
+    try:
+        world = json.loads(await download(MAP_FILE))
+        for country in world["features"]:
+            name = country["properties"]["NAME_LONG"]
+            if name != "Antarctica":
+                add_country(BETTER_NAMES.get(name, name), country["geometry"])
+        for name in sorted(map_shapes):
+            option = create("option")
+            option.value = name
+            find("names").append(option)
+        find("order").textContent = "Ready."
+    except Exception:
+        find("order").textContent = "Map failed to load. The search box still works."
+
+
+# ================= START =================
+def start():
+    show_rank()
+    for topic in TOPICS:
+        add_topic_button(topic)
+    find("watch").value = load("watch", "")
+    find("key").value = load("key", "")
+    add_event_listener(find("watch"), "input", watch_changed)
+    add_event_listener(find("key"), "change", key_changed)
+    add_event_listener(find("sound"), "click", toggle_sound)
+    add_event_listener(find("mission"), "click", new_mission)
+    add_event_listener(find("zoomin"), "click", zoom_in)
+    add_event_listener(find("zoomout"), "click", zoom_out)
+    add_event_listener(find("search"), "change", search_typed)
+    asyncio.ensure_future(draw_map())
+
+
+start()
