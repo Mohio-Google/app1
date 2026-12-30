@@ -129,7 +129,7 @@ function showRank() {
 // ===== 4. NEWS SOURCES (each device fetches for itself) =====
 // Browsers block pages from reading most news feeds directly. A small "relay" (relay.js) fixes that.
 // Put your relay address here before sharing, e.g. "https://my-relay.example.workers.dev"
-const RELAY = "/relay";
+const RELAY = "https://news-watcher.publicinfolmao.site/relay";
 const relayAddress = () => $("relay").value.trim() || RELAY;
 async function getText(url) {
   const reply = await fetch(url, { signal: AbortSignal.timeout(20000) });
