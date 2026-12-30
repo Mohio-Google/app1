@@ -143,7 +143,7 @@ async function fromRss(url, outlet) {
   const xml = new DOMParser().parseFromString(await getText(viaRelay), "text/xml");
   return [...xml.querySelectorAll("item")].map(item => {
     const read = tag => item.querySelector(tag)?.textContent.trim() ?? "";
-    const site = read("source") || outlet;
+    const site = read("source") || read("Source") || outlet;
     return { title: read("title").replace(" - " + site, ""), url: read("link"),
              site, date: new Date(read("pubDate")), text: read("description") };
   });
@@ -173,6 +173,7 @@ function sourcesFor(country) {
   const q = encodeURIComponent(`"${country}" when:3d`), key = $("key").value.trim();
   const feeds = {
     "Google News": () => fromRss(`https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`, "Google News"),
+    "Bing News": () => fromRss(`https://www.bing.com/news/search?q=${encodeURIComponent(country)}&format=rss`, "Bing News"),
     "BBC": () => worldFeed("https://feeds.bbci.co.uk/news/world/rss.xml", "BBC", country),
     "Al Jazeera": () => worldFeed("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", country),
     "UN News": () => worldFeed("https://news.un.org/feed/subscribe/en/news/all/rss.xml", "UN News")
