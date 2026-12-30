@@ -29,6 +29,7 @@ button:hover, button[aria-pressed="true"] { background:var(--brass); color:var(-
 #dossier button[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
 article { border-top:1px dashed var(--ink); padding:10px 0; }
 article a { color:var(--ink); font-weight:bold; }
+.dots { border-left:4px solid var(--red); padding-left:10px; }
 .tag { color:var(--red); border:2px solid var(--red); padding:0 5px; margin-right:6px; font-size:.75rem; }
 .stamp { display:inline-block; color:var(--red); border:4px double var(--red); padding:2px 10px; transform:rotate(-6deg); animation:slam .35s ease-out; }
 @keyframes slam { from { transform:scale(2.5) rotate(-20deg); opacity:0; } }
@@ -37,7 +38,7 @@ article a { color:var(--ink); font-weight:bold; }
 </head>
 <body>
 <header>
-  <h1>RED SIGNAL</h1>
+  <h1>GLOBAL INFORMER</h1>
   <div id="rank" aria-live="polite"></div>
   <button id="sound" aria-pressed="false">Sound off</button>
 </header>
@@ -71,15 +72,13 @@ article a { color:var(--ink); font-weight:bold; }
 <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
 <script>
-// ===== 1. SETTINGS (edit these to change behaviour) =====
-const TOPICS = {   // headline words that mark an article with a topic
+const TOPICS = {   
   Military:  /\b(military|army|troops|missile|drone|war|defen[cs]e|navy|strike)/i,
   Diplomacy: /\b(talks|summit|treaty|diploma|minister|president|sanction|UN)\b/i,
   Economy:   /\b(econom|trade|tariff|inflation|market|bank|debt)/i,
   Unrest:    /\b(protest|riot|coup|election|unrest|arrest)/i,
   Energy:    /\b(oil|gas|nuclear|energy|pipeline|power)\b/i
 };
-// The map file abbreviates some names. Translate them for searching.
 const FIXES = {
   "United States of America":"United States", "Dem. Rep. Congo":"Democratic Republic of the Congo",
   "Central African Rep.":"Central African Republic", "Dominican Rep.":"Dominican Republic",
@@ -89,7 +88,6 @@ const FIXES = {
 };
 const RANKS = [[0,"Recruit"],[3,"Scout"],[8,"Analyst"],[15,"Major"],[30,"Colonel"],[60,"Marshal"]];
 
-// ===== 2. SMALL HELPERS =====
 const $ = id => document.getElementById(id);
 function load(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -99,13 +97,13 @@ function save(key, value) {
 }
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-let seen = load("seen", []);                  // countries already investigated
-let picked = load("picked", []);              // topics the user cares about
+let seen = load("seen", []);                  
+let picked = load("picked", []);             
 let articles = [], current = "", target = "", lastCall = 0, audio = null;
-const cache = {};                             // country -> {time, list, source}
+const cache = {};                             
 const names = [], paths = {};
 
-// ===== 3. REWARDS: sound and rank =====
+
 function beep(freq, length = 0.08) {
   if (!audio) return;
   const osc = audio.createOscillator(), vol = audio.createGain();
@@ -125,11 +123,8 @@ function showRank() {
   $("rank").textContent = `Rank: ${rank}. Files opened: ${seen.length}` +
     (next ? `. ${next[0] - seen.length} more to ${next[1]}.` : ".");
 }
-
-// ===== 4. NEWS SOURCES (each device fetches for itself) =====
-// Browsers block pages from reading most news feeds directly. A small "relay" (relay.js) fixes that.
-// Put your relay address here before sharing, e.g. "https://my-relay.example.workers.dev"
 const RELAY = "https://news-watcher.publicinfolmao.site/relay";
+let days = 7;  
 const relayAddress = () => $("relay").value.trim() || RELAY;
 async function getText(url) {
   const reply = await fetch(url, { signal: AbortSignal.timeout(20000) });
@@ -148,18 +143,18 @@ async function fromRss(url, outlet) {
              site, date: new Date(read("pubDate")), text: read("description") };
   });
 }
-// World feeds cover every country, so keep only items that mention this one
+
 async function worldFeed(url, outlet, country) {
   const name = new RegExp("\\b" + country.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
   return (await fromRss(url, outlet)).filter(a => name.test(a.title + " " + a.text));
 }
 async function fromGdelt(country) {
-  const slot = Math.max(Date.now(), lastCall + 5500);   // one request per 5 seconds
+  const slot = Math.max(Date.now(), lastCall + 5500);   
   lastCall = slot;
   await sleep(slot - Date.now());
   if (country !== current) return [];
   const term = country.includes(" ") ? `"${country}"` : country;
-  const data = await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(term + " sourcelang:english")}&mode=artlist&format=json&maxrecords=60&timespan=3d`);
+  const data = await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(term + " sourcelang:english")}&mode=artlist&format=json&maxrecords=60&timespan=${days}d`);
   return (data.articles || []).map(a => ({ title: a.title, url: a.url, site: a.domain,
     date: new Date(a.seendate.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z")) }));
 }
@@ -168,9 +163,9 @@ async function fromGuardian(country, key) {
   return data.response.results.map(a => ({ title: a.webTitle, url: a.webUrl,
     site: "The Guardian", date: new Date(a.webPublicationDate) }));
 }
-// Add or remove sources here. A new web address must also go in capabilities/default.json
+
 function sourcesFor(country) {
-  const q = encodeURIComponent(`"${country}" when:3d`), key = $("key").value.trim();
+  const q = encodeURIComponent(`"${country}" when:${days}d`), key = $("key").value.trim();
   const feeds = {
     "Google News": () => fromRss(`https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`, "Google News"),
     "Bing News": () => fromRss(`https://www.bing.com/news/search?q=${encodeURIComponent(country)}&format=rss`, "Bing News"),
@@ -182,8 +177,6 @@ function sourcesFor(country) {
   if (key) list["Guardian"] = () => fromGuardian(country, key);
   return list;
 }
-
-// ===== 5. OPEN A COUNTRY FILE =====
 async function openFile(country) {
   current = country;
   articles = [];
@@ -200,15 +193,21 @@ async function openFile(country) {
   }
 
   let entry = cache[country];
-  if (!entry || Date.now() - entry.time > 600000) {   // keep for 10 minutes
-    const sources = sourcesFor(country);
-    const results = await Promise.allSettled(Object.values(sources).map(run => run()));
-    if (country !== current) return;                  // a newer click wins
-    const failed = Object.keys(sources).filter((n, i) => results[i].status === "rejected");
-    entry = { time: Date.now(), failed, total: results.length,
-              list: results.flatMap(r => r.value ?? []) };
-    if (!failed.length) cache[country] = entry;
+  if (!entry || Date.now() - entry.time > 600000) {   
+    for (const span of [7, 30]) {                     
+      days = span;
+      const sources = sourcesFor(country);
+      const results = await Promise.allSettled(Object.values(sources).map(run => run()));
+      if (country !== current) return;               
+      const failed = Object.keys(sources).filter((n, i) => results[i].status === "rejected");
+      entry = { time: Date.now(), days: span, failed, total: results.length,
+                list: results.flatMap(r => r.value ?? []) };
+      if (entry.list.some(a => usable(a, span))) break;
+      if (span === 7) $("status").textContent = "Nothing found. Searching again, 30 days back…";
+    }
+    if (!entry.failed.length && entry.list.length) cache[country] = entry;
   }
+  days = entry.days;
   articles = entry.list;
   const down = entry.failed.length ? ` Not reached: ${entry.failed.join(", ")}.` : "";
   if (entry.failed.length === entry.total) {
@@ -219,13 +218,13 @@ async function openFile(country) {
   paths[country]?.classList.add("seen");
   const stamp = document.createElement("p");
   stamp.className = "stamp";
-  stamp.textContent = articles.length ? "DECLASSIFIED" : "NO SIGNALS";
-  $("status").replaceChildren(stamp, down);
+  stamp.textContent = articles.some(a => usable(a, days)) ? "DECLASSIFIED" : "NO SIGNALS";
+  $("status").replaceChildren(stamp, ` Last ${days} days.${down}`);
   beep(660, 0.15);
   render();
 }
 
-// ===== 6. BUILD THE REPORT: filter noise, group repeats, rank =====
+
 const NOISE = /\b(opinion|editorial|horoscope|celebrity|football|cricket|soccer|tennis|recipe|box office|live score)\b/i;
 const STOP = new Set("the and for with from that this says said after over into amid new has have will are was its his her their about".split(" "));
 
@@ -234,14 +233,16 @@ function keywords(title) {
   return new Set((title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])
     .filter(w => !STOP.has(w) && !skip.includes(w)));
 }
-// Two headlines are treated as the same event if enough of their words match
+
 function similar(a, b) {
   const shared = [...a].filter(w => b.has(w)).length;
   return shared >= 3 && shared / (a.size + b.size - shared) >= 0.35;
 }
+function usable(a, span) {
+  return /^https?:/.test(a.url) && a.date >= Date.now() - span * 86400000 && !NOISE.test(a.title);
+}
 function render() {
-  const cutoff = Date.now() - 3 * 86400000;
-  const clean = articles.filter(a => /^https?:/.test(a.url) && a.date >= cutoff && !NOISE.test(a.title))
+  const clean = articles.filter(a => usable(a, days))
     .sort((a, b) => b.date - a.date);
   const events = [];
   for (const a of clean) {
@@ -260,7 +261,7 @@ function render() {
   }
   events.sort((a, b) => b.score - a.score);
 
-  // textContent (never innerHTML) keeps web text from running as code
+  
   const make = (tag, text = "", cls = "") => Object.assign(document.createElement(tag), { textContent: text, className: cls });
   const summary = make("p", `${events.length} events from ${clean.length} reports. ${articles.length - clean.length} filtered out as old or noise.`);
   $("results").replaceChildren(summary, ...events.slice(0, 40).map(e => {
@@ -268,6 +269,8 @@ function render() {
     info.append(make("span", e.outlets > 1 ? `${e.outlets} outlets` : "Single source", "tag"),
                 ...e.tags.map(t => make("span", t, "tag")));
     card.append(info);
+    const dots = make("button", "Connect the dots");
+    dots.onclick = () => connectDots(e, events, card);
     const used = new Set();
     for (const a of e.items) {
       if (used.has(a.site) || used.size >= 4) continue;
@@ -278,10 +281,57 @@ function render() {
       line.append(link, ` (${a.site}, ${a.date.toISOString().slice(0, 10)})`);
       card.append(line);
     }
+    card.append(dots);
     return card;
   }));
 }
-// ===== 7. BUTTONS AND INPUTS =====
+
+function connectDots(start, events, card) {
+  const open = card.querySelector(".dots");
+  if (open) { open.remove(); return; }           
+
+  const wordsOf = new Map(events.map(e => [e, new Set(e.items.flatMap(a => [...keywords(a.title)]))]));
+  const count = new Map();                     
+  wordsOf.forEach(set => set.forEach(w => count.set(w, (count.get(w) || 0) + 1)));
+  const common = Math.max(3, events.length * 0.2);
+  const shared = (a, b) => [...wordsOf.get(a)].filter(w => wordsOf.get(b).has(w) && count.get(w) <= common);
+  const strength = words => words.reduce((sum, w) => sum + Math.log(events.length / count.get(w)), 0);
+  const best = (from, list) => list.map(e => ({ e, words: shared(from, e) }))
+    .filter(l => l.words.length >= 2)
+    .sort((a, b) => strength(b.words) - strength(a.words));
+
+ 
+  const links = best(start, events.filter(e => e !== start)).slice(0, 5);
+  const found = new Set([start, ...links.map(l => l.e)]);
+  for (const first of [...links]) {
+    const next = best(first.e, events.filter(e => !found.has(e)))[0];
+    if (next) { found.add(next.e); links.push({ ...next, via: first.e.items[0].title }); }
+  }
+
+  const box = document.createElement("div");
+  box.className = "dots";
+  const add = (text, parent = box) => {
+    const p = document.createElement("p");
+    p.textContent = text; parent.append(p); return p;
+  };
+  if (!links.length) add("No links found among these results.");
+  else {
+    add("Timeline, oldest first. Shared wording shows a possible link, not proof of one.");
+    const when = e => Math.min(...e.items.map(a => a.date));
+    [{ e: start }, ...links].sort((a, b) => when(a.e) - when(b.e)).forEach(l => {
+      const item = l.e.items[0], line = add(new Date(when(l.e)).toISOString().slice(0, 10) + "  ");
+      const link = document.createElement("a");
+      link.href = item.url; link.textContent = item.title;
+      link.target = "_blank"; link.rel = "noopener noreferrer";
+      line.append(link);
+      add(!l.words ? "▶ Starting story" :
+        `↳ shares: ${l.words.join(", ")}` + (l.via ? ` (indirect, through "${l.via}")` : ""));
+    });
+  }
+  card.append(box);
+}
+
+
 Object.keys(TOPICS).forEach(topic => {
   const button = document.createElement("button");
   button.textContent = topic;
@@ -312,7 +362,7 @@ $("mission").onclick = () => {
   beep(300, 0.2);
 };
 
-// ===== 8. DRAW THE MAP =====
+
 async function drawMap() {
   const world = await getJSON("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json");
   const shapes = topojson.feature(world, world.objects.countries).features
@@ -330,7 +380,7 @@ async function drawMap() {
     })
     .on("click", (event, f) => openFile(FIXES[f.properties.name] || f.properties.name))
     .append("title").text(f => target ? "" : f.properties.name);
-  // Name tooltips are hidden during a mission so it stays a challenge
+  
   layer.selectAll("path").on("mouseenter", function (event, f) {
     this.querySelector("title").textContent = target ? "Unidentified" : f.properties.name;
   });
